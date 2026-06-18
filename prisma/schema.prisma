@@ -1,0 +1,194 @@
+// Homelabber data model — see /home/steven/.claude/plans for full rationale.
+// Run `prisma generate` and `prisma migrate dev` in the build session (Phase 0/1).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Prisma 7: connection URL lives in prisma.config.ts (for Migrate/CLI); the runtime
+// client connects via a driver adapter (see lib/db.ts).
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Auth.js (NextAuth) standard models
+// ---------------------------------------------------------------------------
+
+model User {
+  id        String   @id @default(cuid())
+  email     String?  @unique
+  name      String?
+  image     String?
+  role      Role     @default(USER)
+  createdAt DateTime @default(now())
+
+  builds   Build[]
+  accounts Account[]
+  sessions Session[]
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ---------------------------------------------------------------------------
+// Catalog
+// ---------------------------------------------------------------------------
+
+model Category {
+  id            String        @id @default(cuid())
+  slug          String        @unique
+  name          String
+  icon          String?
+  sortOrder     Int           @default(0)
+  subcategories Subcategory[]
+  products      Product[]
+}
+
+model Subcategory {
+  id         String    @id @default(cuid())
+  categoryId String
+  category   Category  @relation(fields: [categoryId], references: [id])
+  slug       String
+  name       String
+  sortOrder  Int       @default(0)
+  products   Product[]
+
+  @@unique([categoryId, slug])
+}
+
+model Product {
+  id            String       @id @default(cuid())
+  slug          String       @unique
+  name          String
+  manufacturer  String?
+  categoryId    String
+  category      Category     @relation(fields: [categoryId], references: [id])
+  subcategoryId String?
+  subcategory   Subcategory? @relation(fields: [subcategoryId], references: [id])
+  description   String?
+  imageUrl      String?
+  specs         Json? // free-form display specs (cores, capacity, speed, ...)
+  resources     Json? // structured resource ledger — keys documented below
+  isActive      Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  offers     Offer[]
+  buildItems BuildItem[]
+
+  @@index([categoryId])
+}
+
+// `resources` JSON shape (all keys optional, integers; watts for power):
+//   provides: { powerW, rackU, driveBays, pcieSlots, netPorts }
+//   consumes: { powerW, rackU, driveBays, pcieSlots }
+// e.g. a PSU/server provides powerW; a GPU consumes powerW + pcieSlots; a rack provides rackU.
+
+model Offer {
+  id            String    @id @default(cuid())
+  productId     String
+  product       Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  retailer      Retailer
+  url           String // canonical product/search URL; affiliate tag applied at render
+  price         Decimal?  @db.Decimal(10, 2)
+  currency      String    @default("USD")
+  condition     Condition @default(NEW)
+  isPrimary     Boolean   @default(false) // the reference price/link shown by default
+  lastCheckedAt DateTime?
+
+  buildItems BuildItem[]
+
+  @@index([productId])
+}
+
+enum Retailer {
+  AMAZON
+  NEWEGG
+  BESTBUY
+  EBAY
+  MICROCENTER
+  OTHER
+}
+
+enum Condition {
+  NEW
+  USED
+  REFURBISHED
+}
+
+// ---------------------------------------------------------------------------
+// Builds
+// ---------------------------------------------------------------------------
+
+model Build {
+  id           String      @id @default(cuid())
+  publicId     String      @unique @default(cuid()) // share/view token (in URLs)
+  editToken    String      @default(cuid()) // secret; required to edit anonymous builds
+  ownerId      String? // null = anonymous
+  owner        User?       @relation(fields: [ownerId], references: [id])
+  title        String      @default("Untitled build")
+  description  String?
+  isPublic     Boolean     @default(false) // reserved for future gallery
+  forkedFromId String? // copy lineage
+  forkedFrom   Build?      @relation("Fork", fields: [forkedFromId], references: [id])
+  forks        Build[]     @relation("Fork")
+  items        BuildItem[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([ownerId])
+}
+
+model BuildItem {
+  id        String  @id @default(cuid())
+  buildId   String
+  build     Build   @relation(fields: [buildId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+  offerId   String? // chosen offer (price/retailer); defaults to product's primary offer
+  offer     Offer?  @relation(fields: [offerId], references: [id])
+  quantity  Int     @default(1)
+  note      String?
+  sortOrder Int     @default(0)
+
+  @@index([buildId])
+}
